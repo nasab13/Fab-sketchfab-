@@ -1,0 +1,7 @@
+/target
+*.pdb
+*.exe
+*.zip
+/downloads
+fab_sketchfab_config.json
+fab_epic_auth.json
