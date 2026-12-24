@@ -306,6 +306,20 @@ impl AssetFileIndex {
         if !is_absolute_or_drive_path(&norm) {
             let direct = normalize_lexical(&model_dir.join(&norm));
             if direct.is_file() {
+                // On case-insensitive filesystems (Windows), `direct.is_file()` succeeds
+                // even when casing differs from disk; prefer the indexed real-case path.
+                let direct_lower = direct.to_string_lossy().replace('\\', "/").to_ascii_lowercase();
+                if let Some(fname) = direct.file_name().and_then(|s| s.to_str()) {
+                    if let Some(candidates) = self.by_lower_filename.get(&fname.to_ascii_lowercase())
+                    {
+                        if let Some(canonical) = candidates.iter().find(|c| {
+                            c.to_string_lossy().replace('\\', "/").to_ascii_lowercase()
+                                == direct_lower
+                        }) {
+                            return Some(canonical.clone());
+                        }
+                    }
+                }
                 return Some(direct);
             }
         }
