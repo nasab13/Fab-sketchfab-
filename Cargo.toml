@@ -5,6 +5,10 @@ edition = "2021"
 description = "Lightweight Windows 3D model downloader & texture integrity fixer for Sketchfab and Fab"
 license = "MIT"
 
+[features]
+default = ["entitlement-detector"]
+entitlement-detector = []
+
 [dependencies]
 anyhow = "1.0"
 base64 = "0.22"

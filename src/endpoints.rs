@@ -70,6 +70,9 @@ pub struct AppConfig {
     pub auto_fix_textures: bool,
     /// Keep original `.zip` archive after extraction.
     pub keep_archives: bool,
+    /// Enable the standalone free/paid/downloadable detector (`src/entitlement.rs`).
+    /// When false, pre-checks are skipped and requests pass straight through to the API.
+    pub enable_entitlement_detector: bool,
     /// Number of parallel chunk download workers for Epic BuildPatchServices manifests.
     pub parallel_chunks: usize,
     /// Preferred Unreal Engine version string (e.g. `"UE_5.5"`, empty = newest available).
@@ -94,6 +97,7 @@ impl Default for AppConfig {
             include_fab_additional_files: true,
             auto_fix_textures: true,
             keep_archives: false,
+            enable_entitlement_detector: true,
             parallel_chunks: 4,
             preferred_ue_version: String::new(),
             language: UiLanguage::Persian,

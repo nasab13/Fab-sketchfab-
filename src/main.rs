@@ -1,6 +1,7 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
 pub mod endpoints;
+pub mod entitlement;
 pub mod epic_auth;
 pub mod epic_manifest;
 pub mod fab;
@@ -12,6 +13,7 @@ pub mod sketchfab;
 pub mod url_parser;
 
 use crate::endpoints::AppConfig;
+use crate::entitlement::PreDownloadVerdict;
 use crate::epic_auth::{epic_login_url, login_with_authorization_code, EpicSession};
 use crate::fab::{download_fab_formats, inspect_listing};
 use crate::gui::DownloaderApp;
@@ -84,7 +86,8 @@ DOWNLOAD OPTIONS:
   --format <all|fmt1,fmt2>     Formats to download (default: all)
   --out <DIR>                  Output root directory
   --sketchfab-token <TOKEN>    Override Sketchfab API Token for this command
-  --keep-zip                   Keep raw .zip archives after extraction"
+  --keep-zip                   Keep raw .zip archives after extraction
+  --skip-access-check          Bypass standalone free/paid pre-detector and query API directly"
     );
 }
 
@@ -142,17 +145,22 @@ fn run_cli(args: &[String]) -> Result<()> {
                     println!("UID          : {}", info.uid);
                     println!("Title        : {}", info.name);
                     println!("Author       : {}", info.author);
-                    println!("License      : {}", info.license);
-                    println!("Downloadable : {}", info.is_downloadable);
+                    println!("License      : {}", info.access.license_label);
+                    println!("Access/Price : {}", info.access.price_or_access_label);
                     println!(
                         "Geometry     : {} faces / {} vertices",
                         info.face_count, info.vertex_count
                     );
-                    if !cfg.sketchfab_api_token.is_empty() && info.is_downloadable {
-                        let opts = request_download_options(&http, &cfg, &info.uid)?;
-                        println!("Formats ({}):", opts.len());
-                        for o in opts {
-                            println!("  - {} -> {}", o.format_code, o.display_label());
+                    if !cfg.sketchfab_api_token.is_empty()
+                        && info
+                            .access
+                            .allows_download_attempt(cfg.enable_entitlement_detector)
+                    {
+                        if let Ok(opts) = request_download_options(&http, &cfg, &info.uid) {
+                            println!("Formats ({}):", opts.len());
+                            for o in opts {
+                                println!("  - {} -> {}", o.format_code, o.display_label());
+                            }
                         }
                     } else {
                         println!("Archive Previews:");
@@ -171,7 +179,7 @@ fn run_cli(args: &[String]) -> Result<()> {
                     println!("UID      : {}", listing.uid);
                     println!("Title    : {}", listing.title);
                     println!("Seller   : {}", listing.seller);
-                    println!("Price    : {}", listing.price_label);
+                    println!("Access   : {}", listing.access.price_or_access_label);
                     println!("Formats ({}):", listing.formats.len());
                     for f in &listing.formats {
                         println!("  - {}", f.display_summary());
@@ -212,6 +220,10 @@ fn run_cli(args: &[String]) -> Result<()> {
                         cfg.keep_archives = true;
                         i += 1;
                     }
+                    "--skip-access-check" => {
+                        cfg.enable_entitlement_detector = false;
+                        i += 1;
+                    }
                     other => bail!("Unknown option '{}'", other),
                 }
             }
@@ -222,8 +234,13 @@ fn run_cli(args: &[String]) -> Result<()> {
             match target.provider {
                 Provider::Sketchfab => {
                     let info = inspect_model(&http, &cfg, &target.uid)?;
-                    if !info.is_downloadable {
-                        bail!("Model '{}' is not downloadable on Sketchfab.", info.name);
+                    match info
+                        .access
+                        .evaluate_pre_download(cfg.enable_entitlement_detector, &info.name)
+                    {
+                        PreDownloadVerdict::BlockEarly(reason) => bail!("{reason}"),
+                        PreDownloadVerdict::ProceedWithNote(note) => println!("Note: {note}"),
+                        PreDownloadVerdict::Proceed => {}
                     }
                     let opts = request_download_options(&http, &cfg, &target.uid)?;
                     let chosen: Vec<_> = opts
@@ -254,6 +271,14 @@ fn run_cli(args: &[String]) -> Result<()> {
                 }
                 Provider::Fab => {
                     let listing = inspect_listing(&http, &cfg, Some(&mut sess), &target.uid)?;
+                    match listing
+                        .access
+                        .evaluate_pre_download(cfg.enable_entitlement_detector, &listing.title)
+                    {
+                        PreDownloadVerdict::BlockEarly(reason) => bail!("{reason}"),
+                        PreDownloadVerdict::ProceedWithNote(note) => println!("Note: {note}"),
+                        PreDownloadVerdict::Proceed => {}
+                    }
                     let chosen: Vec<String> = listing
                         .formats
                         .iter()

@@ -1,7 +1,9 @@
 use crate::endpoints::{AppConfig, FAB_ADDITIONAL_FILES_FORMAT, FAB_UNREAL_FORMAT};
+use crate::entitlement::{detect_fab_access, explain_http_access_denial, AssetAccessStatus};
 use crate::epic_auth::EpicSession;
 use crate::epic_manifest::{download_and_assemble_manifest, parse_manifest};
 use crate::http_client::HttpClient;
+use crate::url_parser::Provider;
 use anyhow::{anyhow, bail, Result};
 use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
 use serde::{Deserialize, Serialize};
@@ -83,8 +85,8 @@ pub struct FabListingInfo {
     pub uid: String,
     pub title: String,
     pub seller: String,
-    pub is_free: bool,
-    pub price_label: String,
+    #[serde(default)]
+    pub access: AssetAccessStatus,
     pub page_url: String,
     pub formats: Vec<FabAssetFormat>,
 }
@@ -187,29 +189,7 @@ pub fn inspect_listing(
         .unwrap_or("Unknown Seller")
         .to_string();
 
-    let is_free = listing
-        .get("isFree")
-        .and_then(Value::as_bool)
-        .unwrap_or_else(|| {
-            listing
-                .get("startingPrice")
-                .and_then(|p| p.get("price"))
-                .and_then(Value::as_f64)
-                .is_some_and(|v| v == 0.0)
-        });
-
-    let price_label = if is_free {
-        "Free".to_string()
-    } else if let Some(p) = listing.get("startingPrice") {
-        let currency = p
-            .get("currencyCode")
-            .and_then(Value::as_str)
-            .unwrap_or("USD");
-        let val = p.get("price").and_then(Value::as_f64).unwrap_or(0.0);
-        format!("{currency} {val:.2}")
-    } else {
-        "Paid / Library".to_string()
-    };
+    let access = detect_fab_access(&listing, config.enable_entitlement_detector);
 
     let mut format_codes: Vec<(String, String)> = Vec::new();
     if let Some(arr) = listing.get("assetFormats").and_then(Value::as_array) {
@@ -345,8 +325,7 @@ pub fn inspect_listing(
         uid: uid.to_string(),
         title,
         seller,
-        is_free,
-        price_label,
+        access,
         page_url: format!("{}/listings/{}", config.fab_host, uid),
         formats,
     })
@@ -560,7 +539,12 @@ fn resolve_direct_format_sources(
             config.fab_host, listing_uid, fmt.code, file.uid
         );
         let resp = http.get_json(&info_url, Some(bearer))?;
-        let parsed = parse_fab_download_info_response(&resp, &file.name, file.size_bytes)?;
+        let parsed = parse_fab_download_info_response(
+            &resp,
+            &file.name,
+            file.size_bytes,
+            config.enable_entitlement_detector,
+        )?;
         sources.push(parsed);
     }
 
@@ -687,7 +671,12 @@ fn resolve_unreal_manifest_source(
         Some(&body),
     )?;
 
-    parse_fab_download_info_response(&resp, artifact_id, 0)
+    parse_fab_download_info_response(
+        &resp,
+        artifact_id,
+        0,
+        config.enable_entitlement_detector,
+    )
 }
 
 fn pick_best_ue_version<'a>(versions: &'a [Value], wanted: &str) -> Option<&'a Value> {
@@ -728,15 +717,16 @@ fn parse_fab_download_info_response(
     resp: &crate::http_client::HttpResponse,
     fallback_name: &str,
     size_hint: u64,
+    detector_enabled: bool,
 ) -> Result<DownloadSource> {
+    if let Some(access_msg) =
+        explain_http_access_denial(Provider::Fab, resp.status, detector_enabled)
+    {
+        bail!("{access_msg}");
+    }
+
     match resp.status {
         401 => bail!("Fab rejected Epic login (HTTP 401). Please sign in to Epic again."),
-        403 => bail!(
-            "Fab returned HTTP 403 (rate-limited or Fab Terms of Service not yet accepted on fab.com)."
-        ),
-        404 => bail!(
-            "Asset is not in your Fab Library (HTTP 404). Open the listing on fab.com, click 'Add to My Library' (or purchase it), then retry."
-        ),
         _ if !resp.is_success() => bail!(
             "Fab download-info failed (HTTP {}): {}",
             resp.status,

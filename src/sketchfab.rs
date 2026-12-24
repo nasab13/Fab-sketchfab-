@@ -1,5 +1,7 @@
 use crate::endpoints::AppConfig;
+use crate::entitlement::{detect_sketchfab_access, explain_http_access_denial, AssetAccessStatus};
 use crate::http_client::HttpClient;
+use crate::url_parser::Provider;
 use anyhow::{anyhow, bail, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -20,8 +22,8 @@ pub struct SketchfabModelInfo {
     pub uid: String,
     pub name: String,
     pub author: String,
-    pub license: String,
-    pub is_downloadable: bool,
+    #[serde(default)]
+    pub access: AssetAccessStatus,
     pub face_count: u64,
     pub vertex_count: u64,
     pub viewer_url: String,
@@ -151,16 +153,7 @@ pub fn inspect_model(
         .and_then(Value::as_str)
         .unwrap_or("Unknown")
         .to_string();
-    let license = json
-        .get("license")
-        .and_then(|l| l.get("label").or_else(|| l.get("slug")))
-        .and_then(Value::as_str)
-        .unwrap_or("Standard / Unspecified")
-        .to_string();
-    let is_downloadable = json
-        .get("isDownloadable")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
+    let access = detect_sketchfab_access(&json, config.enable_entitlement_detector);
     let face_count = json.get("faceCount").and_then(Value::as_u64).unwrap_or(0);
     let vertex_count = json.get("vertexCount").and_then(Value::as_u64).unwrap_or(0);
     let viewer_url = json
@@ -201,8 +194,7 @@ pub fn inspect_model(
         uid: uid.to_string(),
         name,
         author,
-        license,
-        is_downloadable,
+        access,
         face_count,
         vertex_count,
         viewer_url,
@@ -235,12 +227,17 @@ pub fn request_download_options(
         }
     }
 
+    if let Some(access_msg) = explain_http_access_denial(
+        Provider::Sketchfab,
+        resp.status,
+        config.enable_entitlement_detector,
+    ) {
+        bail!("{access_msg}");
+    }
+
     match resp.status {
         401 => bail!(
             "Sketchfab rejected authentication (HTTP 401). Verify your Sketchfab API Token from https://sketchfab.com/settings/password."
-        ),
-        403 => bail!(
-            "Access denied by Sketchfab (HTTP 403): This model is either disabled for download by its author or not owned by your account."
         ),
         404 => bail!("Sketchfab download endpoint returned HTTP 404 for model '{}'.", uid),
         _ if !resp.is_success() => bail!(

@@ -1,4 +1,5 @@
 use crate::endpoints::{AppConfig, UiLanguage};
+use crate::entitlement::PreDownloadVerdict;
 use crate::epic_auth::{epic_login_url, login_with_authorization_code, EpicSession};
 use crate::fab::{download_fab_formats, inspect_listing, FabListingInfo};
 use crate::http_client::HttpClient;
@@ -137,16 +138,17 @@ impl DownloaderApp {
                         Ok(asset) => {
                             let summary = match &asset {
                                 InspectedAsset::Sketchfab { info, options, .. } => format!(
-                                    "Sketchfab: '{}' by {} — {} downloadable format(s)",
+                                    "Sketchfab: '{}' by {} ({}) — {} downloadable format(s)",
                                     info.name,
                                     info.author,
+                                    info.access.price_or_access_label,
                                     options.len()
                                 ),
                                 InspectedAsset::Fab { listing, .. } => format!(
                                     "Fab: '{}' by {} ({}) — {} format(s)",
                                     listing.title,
                                     listing.seller,
-                                    listing.price_label,
+                                    listing.access.price_or_access_label,
                                     listing.formats.len()
                                 ),
                             };
@@ -250,7 +252,9 @@ impl DownloaderApp {
                     Provider::Sketchfab => {
                         let info = inspect_model(&http, &cfg, &target.uid)?;
                         let options = if !cfg.sketchfab_api_token.trim().is_empty()
-                            && info.is_downloadable
+                            && info
+                                .access
+                                .allows_download_attempt(cfg.enable_entitlement_detector)
                         {
                             request_download_options(&http, &cfg, &target.uid).unwrap_or_default()
                         } else {
@@ -341,11 +345,11 @@ impl DownloaderApp {
                     match target.provider {
                         Provider::Sketchfab => {
                             let info = inspect_model(&http, &cfg, &target.uid)?;
-                            if !info.is_downloadable {
-                                anyhow::bail!(
-                                    "Sketchfab model '{}' is marked non-downloadable by its author.",
-                                    info.name
-                                );
+                            if let PreDownloadVerdict::BlockEarly(reason) = info
+                                .access
+                                .evaluate_pre_download(cfg.enable_entitlement_detector, &info.name)
+                            {
+                                anyhow::bail!("{reason}");
                             }
                             let options = request_download_options(&http, &cfg, &target.uid)?;
                             let selected = vec![true; options.len()];
@@ -371,11 +375,11 @@ impl DownloaderApp {
                         options,
                         selected,
                     } => {
-                        if !info.is_downloadable {
-                            anyhow::bail!(
-                                "Sketchfab model '{}' is not enabled for download.",
-                                info.name
-                            );
+                        if let PreDownloadVerdict::BlockEarly(reason) = info
+                            .access
+                            .evaluate_pre_download(cfg.enable_entitlement_detector, &info.name)
+                        {
+                            anyhow::bail!("{reason}");
                         }
                         // Refresh download links if options list was empty during anonymous inspect
                         let live_opts;
@@ -890,6 +894,10 @@ impl DownloaderApp {
                 "نگهداری فایل .zip خام پس از استخراج",
                 "Keep raw .zip archive after extraction",
             );
+            let lbl_detector = self.tr(
+                "فعال‌سازی ماژول مستقل تشخیص وضعیت رایگان / پولی پیش از دانلود",
+                "Enable standalone Free / Paid / Downloadable pre-detector module",
+            );
 
             let mut changed = false;
             changed |= ui
@@ -904,6 +912,9 @@ impl DownloaderApp {
             changed |= ui
                 .checkbox(&mut self.config.keep_archives, lbl_keep)
                 .changed();
+            changed |= ui
+                .checkbox(&mut self.config.enable_entitlement_detector, lbl_detector)
+                .changed();
 
             if changed {
                 let _ = self.config.save();
@@ -913,6 +924,7 @@ impl DownloaderApp {
 
     fn render_inspected_card(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let mut trigger_selected_download = false;
+        let detector_on = self.config.enable_entitlement_detector;
 
         if let Some(ref mut asset) = self.inspected {
             egui::Frame::group(ui.style()).show(ui, |ui| match asset {
@@ -924,23 +936,26 @@ impl DownloaderApp {
                     ui.horizontal(|ui| {
                         ui.heading(&info.name);
                         ui.label(
-                            RichText::new(format!("by {} | {}", info.author, info.license))
-                                .weak(),
+                            RichText::new(format!(
+                                "by {} | {}",
+                                info.author, info.access.license_label
+                            ))
+                            .weak(),
                         );
                     });
                     ui.label(format!(
-                        "UID: {} | Faces: {} | Vertices: {} | Downloadable: {}",
+                        "UID: {} | Faces: {} | Vertices: {} | Status: {}",
                         info.uid,
                         info.face_count,
                         info.vertex_count,
-                        if info.is_downloadable { "Yes" } else { "No" }
+                        info.access.price_or_access_label
                     ));
                     ui.separator();
 
-                    if !info.is_downloadable {
+                    if !info.access.allows_download_attempt(detector_on) {
                         ui.label(
                             RichText::new(
-                                "This Sketchfab model is disabled for download by its author.",
+                                "This Sketchfab model is marked non-downloadable by its author.",
                             )
                             .color(Color32::from_rgb(255, 140, 140)),
                         );
@@ -991,7 +1006,7 @@ impl DownloaderApp {
                         ui.label(
                             RichText::new(format!(
                                 "by {} | {}",
-                                listing.seller, listing.price_label
+                                listing.seller, listing.access.price_or_access_label
                             ))
                             .weak(),
                         );
