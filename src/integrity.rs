@@ -124,6 +124,33 @@ pub fn extract_and_verify_model_package(
     Ok(report)
 }
 
+/// Same as `extract_and_verify_model_package`, optionally creating a one-time `.bak` copy
+/// beside each model/material file before rewriting paths.
+pub fn extract_and_verify_model_package_with_backup(
+    model_root: &Path,
+    extract_archives: bool,
+    keep_archives: bool,
+    fix_textures: bool,
+    backup_before_fix: bool,
+) -> Result<IntegrityReport> {
+    if backup_before_fix && fix_textures {
+        for entry in WalkDir::new(model_root).into_iter().filter_map(|e| e.ok()) {
+            let p = entry.path();
+            if !p.is_file() {
+                continue;
+            }
+            let ext = lowercase_ext(p);
+            if matches!(ext.as_str(), "gltf" | "obj" | "mtl") {
+                let bak = p.with_extension(format!("{ext}.bak"));
+                if !bak.exists() {
+                    let _ = fs::copy(p, bak);
+                }
+            }
+        }
+    }
+    extract_and_verify_model_package(model_root, extract_archives, keep_archives, fix_textures)
+}
+
 fn find_unextracted_zips(root: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
     for entry in WalkDir::new(root).into_iter().filter_map(Result::ok) {

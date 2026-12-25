@@ -367,7 +367,7 @@ where
 }
 
 /// Downloads a chosen `SketchfabDownloadOption` into `<model_root>/<format_code>/`,
-/// returning `(downloaded_file_path, format_output_dir, is_zip)`.
+/// using resumable HTTP Range retries and exact byte-length verification.
 pub fn download_option_to_disk<F>(
     http: &HttpClient,
     option: &SketchfabDownloadOption,
@@ -379,15 +379,31 @@ pub fn download_option_to_disk<F>(
 where
     F: FnMut(u64, u64),
 {
+    download_option_to_disk_resumable(http, option, model_root, model_slug, 4, cancel_flag, on_progress)
+}
+
+pub fn download_option_to_disk_resumable<F>(
+    http: &HttpClient,
+    option: &SketchfabDownloadOption,
+    model_root: &Path,
+    model_slug: &str,
+    max_retries: usize,
+    cancel_flag: &AtomicBool,
+    on_progress: F,
+) -> Result<(PathBuf, PathBuf, bool)>
+where
+    F: FnMut(u64, u64),
+{
     let fmt_dir = model_root.join(&option.format_code);
     fs::create_dir_all(&fmt_dir)?;
     let filename = option.default_filename(model_slug);
     let file_path = fmt_dir.join(filename);
 
-    http.download_to_file(
+    http.download_to_file_resumable(
         &option.url,
         &file_path,
         option.size_bytes,
+        max_retries,
         cancel_flag,
         on_progress,
     )?;

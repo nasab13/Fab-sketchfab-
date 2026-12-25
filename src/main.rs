@@ -1,5 +1,6 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
+pub mod catalog;
 pub mod endpoints;
 pub mod entitlement;
 pub mod epic_auth;
@@ -9,9 +10,11 @@ pub mod gui;
 pub mod history;
 pub mod http_client;
 pub mod integrity;
+pub mod library;
 pub mod persian;
 pub mod sketchfab;
 pub mod theme;
+pub mod thumbs;
 pub mod url_parser;
 
 use crate::endpoints::AppConfig;
@@ -61,13 +64,13 @@ fn main() {
 fn run_gui() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
-            .with_title("AssetVault 3D — Sketchfab & Fab Downloader")
-            .with_inner_size([1100.0, 720.0])
-            .with_min_inner_size([860.0, 580.0]),
+            .with_title("AssetVault 3D Studio — Sketchfab & Fab")
+            .with_inner_size([1240.0, 780.0])
+            .with_min_inner_size([920.0, 600.0]),
         ..Default::default()
     };
     eframe::run_native(
-        "AssetVault 3D — Sketchfab & Fab Downloader",
+        "AssetVault 3D Studio — Sketchfab & Fab",
         options,
         Box::new(|cc| Ok(Box::new(DownloaderApp::new(cc)))),
     )

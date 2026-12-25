@@ -363,8 +363,11 @@ pub fn download_fab_formats<F>(
 where
     F: Fn(f32, &str) + Send + Sync,
 {
-    let token = session.ensure_valid_token(http, config)?;
-    let bearer = format!("Bearer {token}");
+    let bearer_opt = if session.is_logged_in() {
+        Some(format!("Bearer {}", session.ensure_valid_token(http, config)?))
+    } else {
+        None
+    };
 
     let mut target_codes: Vec<(String, bool)> = selected_format_codes
         .iter()
@@ -399,16 +402,25 @@ where
             .ok_or_else(|| anyhow!("Listing does not offer format '{}'", fmt_code))?;
 
         let sources = if fmt_code == FAB_UNREAL_FORMAT {
+            let Some(ref bearer) = bearer_opt else {
+                bail!("Unreal Engine packages require Epic Games login in Accounts.");
+            };
             vec![resolve_unreal_manifest_source(
                 http,
                 config,
                 &session.account_id,
-                &bearer,
+                bearer,
                 listing,
                 &config.preferred_ue_version,
             )?]
         } else {
-            resolve_direct_format_sources(http, config, &bearer, &listing.uid, fmt_entry)?
+            resolve_direct_format_sources(
+                http,
+                config,
+                bearer_opt.as_deref(),
+                &listing.uid,
+                fmt_entry,
+            )?
         };
 
         let fmt_dir = model_root.join(&fmt_code);
@@ -429,23 +441,30 @@ where
                     let safe_name = sanitize_simple_filename(&file_name);
                     let dest = fmt_dir.join(&safe_name);
                     on_status(sub_base, &format!("[{fmt_code}] Downloading {safe_name}..."));
-                    http.download_to_file(&url, &dest, size_bytes, cancel_flag, |done, total| {
-                        let frac = if total > 0 {
-                            (done as f32 / total as f32).clamp(0.0, 1.0)
-                        } else {
-                            0.5
-                        };
-                        on_status(
-                            sub_base + sub_span * frac,
-                            &format!(
-                                "[{}] {} ({:.1} / {:.1} MB)",
-                                fmt_code,
-                                safe_name,
-                                done as f64 / 1_048_576.0,
-                                total as f64 / 1_048_576.0
-                            ),
-                        );
-                    })?;
+                    http.download_to_file_resumable(
+                        &url,
+                        &dest,
+                        size_bytes,
+                        config.max_retries,
+                        cancel_flag,
+                        |done, total| {
+                            let frac = if total > 0 {
+                                (done as f32 / total as f32).clamp(0.0, 1.0)
+                            } else {
+                                0.5
+                            };
+                            on_status(
+                                sub_base + sub_span * frac,
+                                &format!(
+                                    "[{}] {} ({:.1} / {:.1} MB)",
+                                    fmt_code,
+                                    safe_name,
+                                    done as f64 / 1_048_576.0,
+                                    total as f64 / 1_048_576.0
+                                ),
+                            );
+                        },
+                    )?;
                     downloaded_files.push(dest);
                 }
                 DownloadSource::Manifest {
@@ -497,17 +516,23 @@ where
 fn resolve_direct_format_sources(
     http: &HttpClient,
     config: &AppConfig,
-    bearer: &str,
+    bearer: Option<&str>,
     listing_uid: &str,
     fmt: &FabAssetFormat,
 ) -> Result<Vec<DownloadSource>> {
-    // Re-fetch format files WITH bearer token in case anonymous `/i/listings` hid owned file UIDs!
+    // Re-fetch format files with bearer token (when available) or anonymously in case listing metadata omitted file UIDs.
     let files = if fmt.files.is_empty() {
         let fmt_url = format!(
             "{}/i/listings/{}/asset-formats/{}",
             config.fab_host, listing_uid, fmt.code
         );
-        let resp = http.get_json(&fmt_url, Some(bearer))?;
+        let mut resp = http.get_json(&fmt_url, bearer)?;
+        if bearer.is_some() && matches!(resp.status, 401 | 403) {
+            let anon = http.get_json(&fmt_url, None)?;
+            if anon.is_success() {
+                resp = anon;
+            }
+        }
         let mut out = Vec::new();
         if resp.is_success() {
             if let Ok(j) = resp.json() {
@@ -541,7 +566,7 @@ fn resolve_direct_format_sources(
 
     if files.is_empty() {
         bail!(
-            "Fab returned 0 files for format '{}'. Make sure this listing is free or added to your Fab Library on fab.com.",
+            "Fab returned 0 files for format '{}'. Make sure you are signed in to Epic Games or that this listing exposes files for your account.",
             fmt.code
         );
     }
@@ -551,11 +576,48 @@ fn resolve_direct_format_sources(
         if !file.status.is_empty() && file.status != "ready" {
             continue;
         }
-        let info_url = format!(
+        let egl_url = format!(
             "{}/p/egl/listings/{}/asset-formats/{}/files/{}/download-info",
             config.fab_host, listing_uid, fmt.code, file.uid
         );
-        let resp = http.get_json(&info_url, Some(bearer))?;
+        let public_url = format!(
+            "{}/i/listings/{}/asset-formats/{}/files/{}/download-info",
+            config.fab_host, listing_uid, fmt.code, file.uid
+        );
+
+        let resp = if let Some(b) = bearer {
+            let r = http.get_json(&egl_url, Some(b))?;
+            if r.is_success() {
+                r
+            } else {
+                let pub_r = http.get_json(&public_url, None)?;
+                if pub_r.is_success() {
+                    pub_r
+                } else {
+                    r
+                }
+            }
+        } else {
+            let pub_r = http.get_json(&public_url, None)?;
+            if pub_r.is_success() {
+                pub_r
+            } else {
+                let egl_r = http.get_json(&egl_url, None)?;
+                if egl_r.is_success() {
+                    egl_r
+                } else {
+                    pub_r
+                }
+            }
+        };
+
+        if resp.is_cloudflare_challenge() {
+            bail!(
+                "Fab returned a Cloudflare anti-bot challenge (HTTP {}) while requesting download-info.",
+                resp.status
+            );
+        }
+
         let parsed = parse_fab_download_info_response(
             &resp,
             &file.name,

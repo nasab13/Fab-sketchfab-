@@ -53,6 +53,52 @@ impl Default for UiLanguage {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum UiTheme {
+    StudioCarbon,
+    ObsidianContrast,
+    SlatePro,
+}
+
+impl Default for UiTheme {
+    fn default() -> Self {
+        Self::StudioCarbon
+    }
+}
+
+impl UiTheme {
+    pub fn label(self) -> &'static str {
+        match self {
+            UiTheme::StudioCarbon => "Studio Carbon",
+            UiTheme::ObsidianContrast => "Obsidian Contrast",
+            UiTheme::SlatePro => "Architectural Slate",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DownloadPreset {
+    AllFormats,
+    BestQuality,
+    GlbOnly,
+}
+
+impl Default for DownloadPreset {
+    fn default() -> Self {
+        Self::AllFormats
+    }
+}
+
+impl DownloadPreset {
+    pub fn label(self) -> &'static str {
+        match self {
+            DownloadPreset::AllFormats => "All Supported Formats",
+            DownloadPreset::BestQuality => "Best Quality (Source + glTF/FBX)",
+            DownloadPreset::GlbOnly => "Lightweight (GLB / USDZ)",
+        }
+    }
+}
+
 /// Persistent user configuration & endpoint overrides.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -68,17 +114,25 @@ pub struct AppConfig {
     pub include_fab_additional_files: bool,
     /// Automatically run 3D model & texture integrity check and relative-path fixer after download.
     pub auto_fix_textures: bool,
+    /// Keep a `.bak` backup copy before rewriting model/material files during auto-fix.
+    pub backup_before_fix: bool,
     /// Keep original `.zip` archive after extraction.
     pub keep_archives: bool,
-    /// Enable the standalone free/paid/downloadable detector (`src/entitlement.rs`).
-    /// When false, pre-checks are skipped and requests pass straight through to the API.
+    /// Optional standalone free/paid/downloadable detector (`src/entitlement.rs`).
+    /// Kept disabled by default so the official API responses decide access directly.
     pub enable_entitlement_detector: bool,
+    /// Preferred format selection preset when queuing instant downloads.
+    pub download_preset: DownloadPreset,
     /// Number of parallel chunk download workers for Epic BuildPatchServices manifests.
     pub parallel_chunks: usize,
+    /// Maximum HTTP retry attempts for resumable downloads.
+    pub max_retries: usize,
     /// Preferred Unreal Engine version string (e.g. `"UE_5.5"`, empty = newest available).
     pub preferred_ue_version: String,
     /// UI display language.
     pub language: UiLanguage,
+    /// Studio visual theme preset.
+    pub theme: UiTheme,
     /// Overridable Sketchfab API base URL.
     pub sketchfab_api_base: String,
     /// Overridable Fab host URL.
@@ -96,11 +150,15 @@ impl Default for AppConfig {
             auto_extract_archives: true,
             include_fab_additional_files: true,
             auto_fix_textures: true,
+            backup_before_fix: true,
             keep_archives: false,
-            enable_entitlement_detector: true,
+            enable_entitlement_detector: false,
+            download_preset: DownloadPreset::AllFormats,
             parallel_chunks: 4,
+            max_retries: 4,
             preferred_ue_version: String::new(),
             language: UiLanguage::Persian,
+            theme: UiTheme::StudioCarbon,
             sketchfab_api_base: SKETCHFAB_API_BASE.to_string(),
             fab_host: FAB_HOST_DEFAULT.to_string(),
             epic_oauth_host: EPIC_OAUTH_HOST_DEFAULT.to_string(),
@@ -157,6 +215,9 @@ impl AppConfig {
         self.sketchfab_api_token = self.sketchfab_api_token.trim().to_string();
         if self.parallel_chunks == 0 || self.parallel_chunks > 16 {
             self.parallel_chunks = 4;
+        }
+        if self.max_retries == 0 || self.max_retries > 10 {
+            self.max_retries = 4;
         }
         if self.sketchfab_api_base.trim().is_empty() {
             self.sketchfab_api_base = SKETCHFAB_API_BASE.to_string();

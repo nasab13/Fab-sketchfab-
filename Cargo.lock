@@ -979,7 +979,7 @@ dependencies = [
 
 [[package]]
 name = "fab-sketchfab-downloader"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "arboard",
@@ -987,6 +987,7 @@ dependencies = [
  "directories",
  "eframe",
  "flate2",
+ "image",
  "native-tls",
  "open",
  "percent-encoding",
@@ -1545,6 +1546,8 @@ dependencies = [
  "num-traits",
  "png",
  "tiff",
+ "zune-core",
+ "zune-jpeg",
 ]
 
 [[package]]
