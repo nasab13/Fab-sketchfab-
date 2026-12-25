@@ -118,9 +118,6 @@ pub struct AppConfig {
     pub backup_before_fix: bool,
     /// Keep original `.zip` archive after extraction.
     pub keep_archives: bool,
-    /// Optional standalone free/paid/downloadable detector (`src/entitlement.rs`).
-    /// Kept disabled by default so the official API responses decide access directly.
-    pub enable_entitlement_detector: bool,
     /// Preferred format selection preset when queuing instant downloads.
     pub download_preset: DownloadPreset,
     /// Number of parallel chunk download workers for Epic BuildPatchServices manifests.
@@ -152,7 +149,6 @@ impl Default for AppConfig {
             auto_fix_textures: true,
             backup_before_fix: true,
             keep_archives: false,
-            enable_entitlement_detector: false,
             download_preset: DownloadPreset::AllFormats,
             parallel_chunks: 4,
             max_retries: 4,

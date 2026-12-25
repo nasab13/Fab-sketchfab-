@@ -1,9 +1,7 @@
 use crate::endpoints::{AppConfig, FAB_ADDITIONAL_FILES_FORMAT, FAB_UNREAL_FORMAT};
-use crate::entitlement::{detect_fab_access, explain_http_access_denial, AssetAccessStatus};
 use crate::epic_auth::EpicSession;
 use crate::epic_manifest::{download_and_assemble_manifest, parse_manifest};
 use crate::http_client::HttpClient;
-use crate::url_parser::Provider;
 use anyhow::{anyhow, bail, Result};
 use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
 use serde::{Deserialize, Serialize};
@@ -87,8 +85,6 @@ pub struct FabListingInfo {
     pub uid: String,
     pub title: String,
     pub seller: String,
-    #[serde(default)]
-    pub access: AssetAccessStatus,
     pub page_url: String,
     pub formats: Vec<FabAssetFormat>,
 }
@@ -197,8 +193,6 @@ pub fn inspect_listing(
         .and_then(Value::as_str)
         .unwrap_or("Unknown Seller")
         .to_string();
-
-    let access = detect_fab_access(&listing, config.enable_entitlement_detector);
 
     let mut format_codes: Vec<(String, String)> = Vec::new();
     if let Some(arr) = listing.get("assetFormats").and_then(Value::as_array) {
@@ -342,7 +336,6 @@ pub fn inspect_listing(
         uid: uid.to_string(),
         title,
         seller,
-        access,
         page_url: format!("{}/listings/{}", config.fab_host, uid),
         formats,
     })
@@ -622,7 +615,6 @@ fn resolve_direct_format_sources(
             &resp,
             &file.name,
             file.size_bytes,
-            config.enable_entitlement_detector,
         )?;
         sources.push(parsed);
     }
@@ -754,7 +746,6 @@ fn resolve_unreal_manifest_source(
         &resp,
         artifact_id,
         0,
-        config.enable_entitlement_detector,
     )
 }
 
@@ -796,16 +787,11 @@ fn parse_fab_download_info_response(
     resp: &crate::http_client::HttpResponse,
     fallback_name: &str,
     size_hint: u64,
-    detector_enabled: bool,
 ) -> Result<DownloadSource> {
-    if let Some(access_msg) =
-        explain_http_access_denial(Provider::Fab, resp.status, detector_enabled)
-    {
-        bail!("{access_msg}");
-    }
-
     match resp.status {
         401 => bail!("Fab rejected Epic login (HTTP 401). Please sign in to Epic again."),
+        403 => bail!("Fab download-info returned HTTP 403."),
+        404 => bail!("Fab download-info returned HTTP 404."),
         _ if !resp.is_success() => bail!(
             "Fab download-info failed (HTTP {}): {}",
             resp.status,

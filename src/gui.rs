@@ -6,14 +6,13 @@ use crate::endpoints::{
     AppConfig, DownloadPreset, UiLanguage, UiTheme, EPIC_OAUTH_HOST_DEFAULT, FAB_HOST_DEFAULT,
     SKETCHFAB_API_BASE,
 };
-use crate::entitlement::{AccessKind, PreDownloadVerdict};
 use crate::epic_auth::{epic_login_url, login_with_authorization_code, EpicSession};
 use crate::fab::{download_fab_formats, inspect_listing, FabListingInfo};
 use crate::history::{DownloadHistory, DownloadHistoryEntry};
 use crate::http_client::HttpClient;
 use crate::integrity::{extract_and_verify_model_package_with_backup, IntegrityReport};
 use crate::library::SavedLibrary;
-use crate::persian::{configure_unicode_fonts, shape_persian_visual, wrap_and_shape_persian};
+use crate::persian::{configure_unicode_fonts, shape_persian_visual};
 use crate::sketchfab::{
     download_option_to_disk_resumable, inspect_model, request_download_options,
     verify_sketchfab_token, SketchfabAccountInfo, SketchfabDownloadOption, SketchfabModelInfo,
@@ -297,7 +296,10 @@ impl DownloaderApp {
             rx,
             tx,
         };
-        app.push_log(LogLevel::Info, "AssetVault 3D Studio v0.3.0 ready.");
+        app.push_log(
+            LogLevel::Info,
+            format!("AssetVault 3D Studio v{} ready.", env!("CARGO_PKG_VERSION")),
+        );
         app
     }
 
@@ -314,16 +316,6 @@ impl DownloaderApp {
             shape_persian_visual(fa)
         } else {
             en.to_string()
-        }
-    }
-
-    fn tr_wrapped(&self, ui: &mut egui::Ui, fa: &str, en: &str, max_chars_fa: usize, color: Color32, size: f32) {
-        if self.is_fa() {
-            for line in wrap_and_shape_persian(fa, max_chars_fa) {
-                ui.label(RichText::new(line).size(size).color(color));
-            }
-        } else {
-            ui.label(RichText::new(en).size(size).color(color));
         }
     }
 
@@ -474,12 +466,6 @@ impl DownloaderApp {
                 match target.provider {
                     Provider::Sketchfab => {
                         let info = inspect_model(&http, &cfg, &target.uid)?;
-                        if let PreDownloadVerdict::BlockEarly(reason) = info
-                            .access
-                            .evaluate_pre_download(cfg.enable_entitlement_detector, &info.name)
-                        {
-                            anyhow::bail!("{reason}");
-                        }
                         let options = request_download_options(&http, &cfg, &target.uid)?;
                         let chosen: Vec<&SketchfabDownloadOption> = if let Some(ref want) = chosen_formats {
                             options
@@ -1767,7 +1753,6 @@ impl DownloaderApp {
                     let is_saved = self.saved.contains(Provider::Sketchfab, &info.uid);
                     ui.horizontal(|ui| {
                         badge(ui, "SKETCHFAB", p.sketchfab, p.sketchfab_bg, p.sketchfab);
-                        render_access_badge(ui, p, info.access.kind, &info.access.price_or_access_label);
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if secondary_button(ui, p, if is_saved { "Saved" } else { "Save to Library" }, true, Vec2::new(115.0, 26.0)).clicked() {
                                 bookmark_req = Some(CatalogItem {
@@ -1834,7 +1819,6 @@ impl DownloaderApp {
                     let is_saved = self.saved.contains(Provider::Fab, &listing.uid);
                     ui.horizontal(|ui| {
                         badge(ui, "FAB", p.fab, p.fab_bg, p.fab);
-                        render_access_badge(ui, p, listing.access.kind, &listing.access.price_or_access_label);
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if secondary_button(ui, p, if is_saved { "Saved" } else { "Save to Library" }, true, Vec2::new(115.0, 26.0)).clicked() {
                                 bookmark_req = Some(CatalogItem {
@@ -2251,7 +2235,7 @@ impl DownloaderApp {
 
     // ─── PAGE 8: SETTINGS ──────────────────────────────────────────────────
     fn render_settings_page(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, p: &Palette) {
-        self.page_header(ui, p, "تنظیمات", "Settings", "تم استودیویی، مسیر دانلود، رفتار Retry/Resume و ماژول اختیاری entitlement.", "Theme presets, storage path, resume/retry engine, and optional entitlement module.");
+        self.page_header(ui, p, "تنظیمات", "Settings", "تم استودیویی، مسیر دانلود و رفتار Retry/Resume.", "Theme presets, storage path, and resume/retry engine.");
         let mut changed = false;
 
         card(ui, p, |ui| {
@@ -2316,26 +2300,6 @@ impl DownloaderApp {
         ui.add_space(10.0);
 
         card(ui, p, |ui| {
-            ui.horizontal(|ui| {
-                draw_icon(ui, Icon::Shield, 16.0, p.fab);
-                ui.label(bold_text("Standalone Access Detector (src/entitlement.rs)", 14.0, p.text_primary, self.persian_font_ready));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    badge(ui, if self.config.enable_entitlement_detector { "ACTIVE" } else { "OFF BY DEFAULT" }, p.text_secondary, p.bg_input, p.border);
-                });
-            });
-            changed |= ui.checkbox(&mut self.config.enable_entitlement_detector, "Enable optional client-side free/paid pre-detector").changed();
-            self.tr_wrapped(
-                ui,
-                "این ماژول به‌صورت پیش‌فرض خاموش است تا سپر یا ماژول جدید خودتان را بدون تداخل اضافه کنید.",
-                "Disabled by default so requests go straight to the official APIs without extra client-side blocking.",
-                78,
-                p.text_muted,
-                11.5,
-            );
-        });
-        ui.add_space(10.0);
-
-        card(ui, p, |ui| {
             egui::CollapsingHeader::new("Advanced API Endpoints").default_open(false).show(ui, |ui| {
                 ui.label(RichText::new("Sketchfab API Base").size(11.5).color(p.text_muted));
                 changed |= ui.add_sized([ui.available_width(), 28.0], egui::TextEdit::singleline(&mut self.config.sketchfab_api_base)).changed();
@@ -2396,16 +2360,6 @@ impl DownloaderApp {
                 }
             });
         });
-    }
-}
-
-fn render_access_badge(ui: &mut egui::Ui, p: &Palette, kind: AccessKind, label: &str) {
-    let upper = label.to_ascii_uppercase();
-    match kind {
-        AccessKind::FreeDownloadable => badge(ui, &upper, p.success, p.success_bg, p.success_border),
-        AccessKind::PaidListing => badge(ui, &upper, p.warning, p.warning_bg, p.warning_border),
-        AccessKind::RestrictedViewerOnly => badge(ui, &upper, p.danger, p.danger_bg, p.danger_border),
-        AccessKind::Unknown => badge(ui, &upper, p.text_secondary, p.bg_input, p.border),
     }
 }
 
