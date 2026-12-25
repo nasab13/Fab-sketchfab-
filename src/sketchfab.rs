@@ -116,6 +116,70 @@ pub fn format_sketchfab_auth_header(raw_token: &str) -> Result<String> {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SketchfabAccountInfo {
+    pub username: String,
+    pub display_name: String,
+    pub account_type: String,
+}
+
+/// Validates the configured Sketchfab token against `GET /v3/me` (trying `Token` and `Bearer` fallback).
+pub fn verify_sketchfab_token(
+    http: &HttpClient,
+    config: &AppConfig,
+) -> Result<SketchfabAccountInfo> {
+    let primary_auth = format_sketchfab_auth_header(&config.sketchfab_api_token)?;
+    let url = format!("{}/me", config.sketchfab_api_base);
+
+    let mut resp = http.get_json(&url, Some(&primary_auth))?;
+    if resp.status == 401 && !config.sketchfab_api_token.trim().contains(' ') {
+        let raw = config.sketchfab_api_token.trim();
+        let alt = if primary_auth.starts_with("Token ") {
+            format!("Bearer {raw}")
+        } else {
+            format!("Token {raw}")
+        };
+        let retry = http.get_json(&url, Some(&alt))?;
+        if retry.is_success() {
+            resp = retry;
+        }
+    }
+
+    if resp.status == 401 {
+        bail!("Sketchfab rejected this token (HTTP 401). Copy the 32-char API token from sketchfab.com/settings/password.");
+    }
+    if !resp.is_success() {
+        bail!(
+            "Sketchfab /me verification failed (HTTP {}): {}",
+            resp.status,
+            resp.body_preview(200)
+        );
+    }
+
+    let json = resp.json()?;
+    let username = json
+        .get("username")
+        .and_then(Value::as_str)
+        .unwrap_or("unknown")
+        .to_string();
+    let display_name = json
+        .get("displayName")
+        .and_then(Value::as_str)
+        .unwrap_or(&username)
+        .to_string();
+    let account_type = json
+        .get("account")
+        .and_then(Value::as_str)
+        .unwrap_or("basic")
+        .to_string();
+
+    Ok(SketchfabAccountInfo {
+        username,
+        display_name,
+        account_type,
+    })
+}
+
 /// Fetches public + archive metadata for a Sketchfab model (`GET /v3/models/{uid}`).
 pub fn inspect_model(
     http: &HttpClient,

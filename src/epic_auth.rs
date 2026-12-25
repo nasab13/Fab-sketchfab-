@@ -82,6 +82,28 @@ impl EpicSession {
         self.save()?;
         Ok(self.access_token.clone())
     }
+
+    /// Confirms the stored Epic session is actually accepted by Epic's OAuth verify endpoint.
+    pub fn verify_session_live(&mut self, http: &HttpClient, config: &AppConfig) -> Result<()> {
+        let token = self.ensure_valid_token(http, config)?;
+        let url = format!(
+            "{}/account/api/oauth/verify",
+            config.epic_oauth_host.trim_end_matches('/')
+        );
+        let auth = format!("Bearer {token}");
+        let resp = http.get_json(&url, Some(&auth))?;
+        if resp.status == 401 {
+            bail!("Epic session expired or revoked (HTTP 401). Please sign in again.");
+        }
+        if !resp.is_success() {
+            bail!(
+                "Epic verify failed (HTTP {}): {}",
+                resp.status,
+                resp.body_preview(180)
+            );
+        }
+        Ok(())
+    }
 }
 
 /// Official Epic Games Launcher OAuth login URL; after login, Epic displays JSON containing `authorizationCode`.
@@ -154,7 +176,7 @@ fn exchange_oauth_form(
         "{}:{}",
         EPIC_LAUNCHER_CLIENT_ID, EPIC_LAUNCHER_CLIENT_SECRET
     ));
-    let auth_header = format!("basic {basic_creds}");
+    let auth_header = format!("Basic {basic_creds}");
     let url = format!("{}/account/api/oauth/token", oauth_host.trim_end_matches('/'));
 
     let form_body: String = params

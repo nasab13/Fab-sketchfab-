@@ -6,10 +6,12 @@ pub mod epic_auth;
 pub mod epic_manifest;
 pub mod fab;
 pub mod gui;
+pub mod history;
 pub mod http_client;
 pub mod integrity;
 pub mod persian;
 pub mod sketchfab;
+pub mod theme;
 pub mod url_parser;
 
 use crate::endpoints::AppConfig;
@@ -59,13 +61,13 @@ fn main() {
 fn run_gui() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
-            .with_title("Sketchfab & Fab 3D Model Downloader")
-            .with_inner_size([820.0, 580.0])
-            .with_min_inner_size([640.0, 440.0]),
+            .with_title("AssetVault 3D — Sketchfab & Fab Downloader")
+            .with_inner_size([1100.0, 720.0])
+            .with_min_inner_size([860.0, 580.0]),
         ..Default::default()
     };
     eframe::run_native(
-        "Sketchfab & Fab 3D Model Downloader",
+        "AssetVault 3D — Sketchfab & Fab Downloader",
         options,
         Box::new(|cc| Ok(Box::new(DownloaderApp::new(cc)))),
     )

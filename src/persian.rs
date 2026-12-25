@@ -58,7 +58,14 @@ fn lookup_shape(c: char) -> Option<(char, char, char, char, bool)> {
     None
 }
 
+fn is_persian_or_arabic_digit(c: char) -> bool {
+    matches!(c as u32, 0x0660..=0x0669 | 0x06F0..=0x06F9)
+}
+
 fn is_rtl_char(c: char) -> bool {
+    if is_persian_or_arabic_digit(c) {
+        return false;
+    }
     matches!(
         c as u32,
         0x0600..=0x06FF
@@ -105,7 +112,7 @@ fn mirror_bracket(c: char) -> char {
 
 /// Shapes a logical Persian/Arabic string into visual presentation-form glyphs
 /// suitable for `egui`'s left-to-right text renderer, keeping embedded LTR runs
-/// (such as `Sketchfab`, `Fab`, `glTF`, `FBX`, numbers, and paths) intact.
+/// (such as `Sketchfab`, `Fab`, `glTF`, `FBX`, ASCII & Persian digits, and paths) intact.
 pub fn shape_persian_visual(input: &str) -> String {
     if !input.chars().any(is_rtl_char) {
         return input.to_string();
@@ -115,6 +122,37 @@ pub fn shape_persian_visual(input: &str) -> String {
         .map(shape_single_line_rtl)
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+/// Wraps long Persian text in *logical* word order first, then shapes each visual line
+/// independently so wrapped sentences never read bottom-to-top inside `egui`.
+pub fn wrap_and_shape_persian(input: &str, max_chars_per_line: usize) -> Vec<String> {
+    if max_chars_per_line == 0 {
+        return vec![shape_persian_visual(input)];
+    }
+    let mut lines = Vec::new();
+    for para in input.split('\n') {
+        let mut current = String::new();
+        let mut cur_len = 0usize;
+        for word in para.split_whitespace() {
+            let w_len = word.chars().count();
+            if cur_len > 0 && cur_len + 1 + w_len > max_chars_per_line {
+                lines.push(shape_persian_visual(&current));
+                current.clear();
+                cur_len = 0;
+            }
+            if cur_len > 0 {
+                current.push(' ');
+                cur_len += 1;
+            }
+            current.push_str(word);
+            cur_len += w_len;
+        }
+        if !current.is_empty() || lines.is_empty() {
+            lines.push(shape_persian_visual(&current));
+        }
+    }
+    lines
 }
 
 fn shape_single_line_rtl(line: &str) -> String {
@@ -131,7 +169,6 @@ fn shape_single_line_rtl(line: &str) -> String {
     while i < chars.len() {
         let ch = chars[i];
         if ch == '\u{200C}' {
-            // Zero-width non-joiner breaks joining without emitting visible box
             prev_joins = false;
             i += 1;
             continue;
@@ -152,7 +189,6 @@ fn shape_single_line_rtl(line: &str) -> String {
         }
 
         if let Some((iso, fin, ini, med, this_joins_next)) = lookup_shape(ch) {
-            // Look ahead past transparent diacritics (stopping at ZWNJ) to see if next char joins from right
             let mut j = i + 1;
             while j < chars.len() && chars[j] != '\u{200C}' && is_transparent_mark(chars[j]) {
                 j += 1;
@@ -177,7 +213,8 @@ fn shape_single_line_rtl(line: &str) -> String {
         i += 1;
     }
 
-    // Step 2: Partition into RTL vs LTR runs so embedded Latin words/numbers don't reverse
+    // Step 2: Partition into RTL vs LTR runs so embedded Latin words, paths,
+    // and multi-digit ASCII or Persian/Arabic numbers never reverse.
     #[derive(Clone)]
     struct Run {
         is_rtl: bool,
@@ -187,7 +224,8 @@ fn shape_single_line_rtl(line: &str) -> String {
     let mut runs: Vec<Run> = Vec::new();
     for ch in shaped_logical {
         let strong_ltr = ch.is_ascii_alphanumeric()
-            || matches!(ch, '/' | '\\' | '_' | '.' | '-' | ':' | '+' | '%');
+            || is_persian_or_arabic_digit(ch)
+            || matches!(ch, '/' | '\\' | '_' | '.' | '-' | '+' | '%' | '@');
         let strong_rtl = is_rtl_char(ch);
 
         let run_rtl = if strong_rtl {
@@ -195,26 +233,29 @@ fn shape_single_line_rtl(line: &str) -> String {
         } else if strong_ltr {
             false
         } else {
-            // Neutral punctuation/whitespace adopts current run direction (defaulting to RTL for RTL line)
             runs.last().map(|r| r.is_rtl).unwrap_or(true)
         };
 
-        // Notice: if neutral whitespace sits after an LTR word before an RTL word, pull trailing spaces out on transition
         if let Some(last) = runs.last_mut() {
             if last.is_rtl == run_rtl {
                 last.chars.push(ch);
                 continue;
             }
             if !last.is_rtl && run_rtl {
+                // Pull trailing neutral separators back into the RTL run so words keep natural spacing
                 let mut trailing_ws = Vec::new();
                 while last
                     .chars
                     .last()
-                    .is_some_and(|c| c.is_whitespace() || matches!(c, '(' | ')' | '[' | ']'))
+                    .is_some_and(|c| c.is_whitespace() || matches!(c, '(' | ')' | '[' | ']' | ':' | '.' | '-'))
                 {
                     trailing_ws.push(last.chars.pop().unwrap());
                 }
                 trailing_ws.reverse();
+                // If we drained an entire LTR run (unlikely), skip pushing empty
+                if last.chars.is_empty() {
+                    runs.pop();
+                }
                 let mut new_chars = trailing_ws;
                 new_chars.push(ch);
                 runs.push(Run {
@@ -246,44 +287,89 @@ fn shape_single_line_rtl(line: &str) -> String {
     out
 }
 
-/// Attempts to load a system TTF font supporting Arabic/Persian Presentation Forms-A/B
-/// (Windows `tahoma.ttf` / `segoeui.ttf`, or Linux DejaVuSans / NotoSans).
+/// Custom font family name for bold headings, brand title, and primary CTAs.
+pub const BOLD_FONT_FAMILY: &str = "bold_ui";
+
+/// Loads a modern Unicode TTF font supporting Arabic/Persian Presentation Forms-A/B
+/// along with a matching bold weight if available.
 /// Returns `true` if a Persian-capable font was installed into `egui`.
 pub fn configure_unicode_fonts(ctx: &eframe::egui::Context) -> bool {
-    let candidates: &[&str] = &[
-        r"C:\Windows\Fonts\tahoma.ttf",
+    let regular_candidates: &[&str] = &[
         r"C:\Windows\Fonts\segoeui.ttf",
+        r"C:\Windows\Fonts\tahoma.ttf",
         r"C:\Windows\Fonts\arial.ttf",
         "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
         "/usr/share/fonts/TTF/DejaVuSans.ttf",
         "/usr/share/fonts/truetype/freefont/FreeSans.ttf",
     ];
+    let bold_candidates: &[&str] = &[
+        r"C:\Windows\Fonts\segoeuib.ttf",
+        r"C:\Windows\Fonts\tahomabd.ttf",
+        r"C:\Windows\Fonts\arialbd.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+        "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",
+        "/usr/share/fonts/truetype/freefont/FreeSansBold.ttf",
+    ];
 
-    for path_str in candidates {
+    let mut regular_bytes = None;
+    for path_str in regular_candidates {
         let p = Path::new(path_str);
         if p.is_file() {
             if let Ok(bytes) = std::fs::read(p) {
-                let mut fonts = eframe::egui::FontDefinitions::default();
-                fonts.font_data.insert(
-                    "system_unicode".to_owned(),
-                    eframe::egui::FontData::from_owned(bytes),
-                );
-                fonts
-                    .families
-                    .entry(eframe::egui::FontFamily::Proportional)
-                    .or_default()
-                    .insert(0, "system_unicode".to_owned());
-                fonts
-                    .families
-                    .entry(eframe::egui::FontFamily::Monospace)
-                    .or_default()
-                    .push("system_unicode".to_owned());
-                ctx.set_fonts(fonts);
-                return true;
+                regular_bytes = Some(bytes);
+                break;
             }
         }
     }
-    false
+
+    let Some(reg) = regular_bytes else {
+        return false;
+    };
+
+    let mut bold_bytes = None;
+    for path_str in bold_candidates {
+        let p = Path::new(path_str);
+        if p.is_file() {
+            if let Ok(bytes) = std::fs::read(p) {
+                bold_bytes = Some(bytes);
+                break;
+            }
+        }
+    }
+
+    let mut fonts = eframe::egui::FontDefinitions::default();
+    fonts.font_data.insert(
+        "system_unicode".to_owned(),
+        eframe::egui::FontData::from_owned(reg),
+    );
+    fonts
+        .families
+        .entry(eframe::egui::FontFamily::Proportional)
+        .or_default()
+        .insert(0, "system_unicode".to_owned());
+    fonts
+        .families
+        .entry(eframe::egui::FontFamily::Monospace)
+        .or_default()
+        .push("system_unicode".to_owned());
+
+    let bold_key = if let Some(b) = bold_bytes {
+        fonts.font_data.insert(
+            "system_unicode_bold".to_owned(),
+            eframe::egui::FontData::from_owned(b),
+        );
+        "system_unicode_bold".to_owned()
+    } else {
+        "system_unicode".to_owned()
+    };
+
+    fonts.families.insert(
+        eframe::egui::FontFamily::Name(BOLD_FONT_FAMILY.into()),
+        vec![bold_key, "system_unicode".to_owned()],
+    );
+
+    ctx.set_fonts(fonts);
+    true
 }
 
 #[cfg(test)]
@@ -293,10 +379,23 @@ mod tests {
     #[test]
     fn shapes_persian_connected_letters_and_preserves_ltr_tokens() {
         let shaped = shape_persian_visual("دانلود مدل glTF");
-        // Ensure `glTF` stays in forward LTR order inside the shaped visual string
         assert!(shaped.contains("glTF"));
-        // Ensure `م` + `د` + `ل` shaped `م` to initial form `\u{FEE3}` and `د` to final `\u{FEAA}`
         assert!(shaped.contains('\u{FEE3}'));
         assert!(shaped.contains('\u{FEAA}'));
+    }
+
+    #[test]
+    fn preserves_persian_and_ascii_multi_digit_numbers() {
+        let shaped_fa = shape_persian_visual("تعداد ۱۲۳ فایل");
+        assert!(shaped_fa.contains("۱۲۳"), "Persian digits reversed in: {shaped_fa}");
+        let shaped_en = shape_persian_visual("نسخه 2.5 با 48 تکسچر");
+        assert!(shaped_en.contains("2.5"), "Version reversed in: {shaped_en}");
+        assert!(shaped_en.contains("48"), "Number reversed in: {shaped_en}");
+    }
+
+    #[test]
+    fn wraps_persian_lines_logically_before_shaping() {
+        let lines = wrap_and_shape_persian("این یک متن آزمایشی برای بررسی شکستن خط است", 18);
+        assert!(lines.len() >= 2);
     }
 }

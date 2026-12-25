@@ -35,6 +35,8 @@ pub struct FabAssetFormat {
     pub label: String,
     pub files: Vec<FabFormatFile>,
     pub unreal_versions: Vec<FabUnrealVersion>,
+    #[serde(default)]
+    pub fetch_error: Option<String>,
 }
 
 impl FabAssetFormat {
@@ -164,7 +166,14 @@ pub fn inspect_listing(
     };
 
     let listing_url = format!("{}/i/listings/{}", config.fab_host, uid);
-    let resp = http.get_json(&listing_url, bearer_opt.as_deref())?;
+    let mut resp = http.get_json(&listing_url, bearer_opt.as_deref())?;
+    // Some Fab public `/i/listings` routes reject Epic Launcher Bearer tokens; fall back to anonymous read.
+    if bearer_opt.is_some() && matches!(resp.status, 401 | 403) {
+        let anon_resp = http.get_json(&listing_url, None)?;
+        if anon_resp.is_success() || anon_resp.status == 404 {
+            resp = anon_resp;
+        }
+    }
     if resp.status == 404 {
         bail!("Fab listing '{}' not found (HTTP 404).", uid);
     }
@@ -228,7 +237,13 @@ pub fn inspect_listing(
             "{}/i/listings/{}/asset-formats/{}",
             config.fab_host, uid, code
         );
-        let fmt_resp = http.get_json(&fmt_url, bearer_opt.as_deref())?;
+        let mut fmt_resp = http.get_json(&fmt_url, bearer_opt.as_deref())?;
+        if bearer_opt.is_some() && matches!(fmt_resp.status, 401 | 403) {
+            let anon_fmt = http.get_json(&fmt_url, None)?;
+            if anon_fmt.is_success() {
+                fmt_resp = anon_fmt;
+            }
+        }
         if !fmt_resp.is_success() {
             // If `additional-files` wasn't present on this listing, silently skip it.
             if code == FAB_ADDITIONAL_FILES_FORMAT {
@@ -239,6 +254,7 @@ pub fn inspect_listing(
                 label,
                 files: Vec::new(),
                 unreal_versions: Vec::new(),
+                fetch_error: Some(format!("HTTP {}", fmt_resp.status)),
             });
             continue;
         }
@@ -318,6 +334,7 @@ pub fn inspect_listing(
             label,
             files,
             unreal_versions,
+            fetch_error: None,
         });
     }
 
