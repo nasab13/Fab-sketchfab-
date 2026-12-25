@@ -788,10 +788,26 @@ fn parse_fab_download_info_response(
     fallback_name: &str,
     size_hint: u64,
 ) -> Result<DownloadSource> {
+    if resp.is_cloudflare_challenge() {
+        bail!(
+            "Fab returned a Cloudflare anti-bot challenge (HTTP {}). Check your network/IP or try opening fab.com in a browser.",
+            resp.status
+        );
+    }
+
     match resp.status {
-        401 => bail!("Fab rejected Epic login (HTTP 401). Please sign in to Epic again."),
-        403 => bail!("Fab download-info returned HTTP 403."),
-        404 => bail!("Fab download-info returned HTTP 404."),
+        401 => bail!(
+            "Fab rejected Epic login (HTTP 401): {}",
+            resp.body_preview(220)
+        ),
+        403 => bail!(
+            "Fab download-info returned HTTP 403: {}",
+            resp.body_preview(220)
+        ),
+        404 => bail!(
+            "Fab download-info returned HTTP 404: {}",
+            resp.body_preview(220)
+        ),
         _ if !resp.is_success() => bail!(
             "Fab download-info failed (HTTP {}): {}",
             resp.status,

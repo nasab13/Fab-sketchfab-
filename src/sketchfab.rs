@@ -285,19 +285,32 @@ pub fn request_download_options(
         }
     }
 
+    if resp.is_cloudflare_challenge() {
+        bail!(
+            "Sketchfab returned a Cloudflare anti-bot challenge (HTTP {}). Check your network/IP or try opening sketchfab.com in a browser.",
+            resp.status
+        );
+    }
+
     match resp.status {
         401 => bail!(
-            "Sketchfab rejected authentication (HTTP 401). Verify your Sketchfab API Token from https://sketchfab.com/settings/password."
+            "Sketchfab rejected authentication (HTTP 401): {} — Verify your Personal API Token from https://sketchfab.com/settings/password.",
+            extract_api_error_detail(&resp)
         ),
         403 => bail!(
-            "Sketchfab returned HTTP 403 for model '{}'.",
-            uid
+            "Sketchfab returned HTTP 403 for model '{}': {}",
+            uid,
+            extract_api_error_detail(&resp)
         ),
-        404 => bail!("Sketchfab download endpoint returned HTTP 404 for model '{}'.", uid),
+        404 => bail!(
+            "Sketchfab download endpoint returned HTTP 404 for model '{}': {}",
+            uid,
+            extract_api_error_detail(&resp)
+        ),
         _ if !resp.is_success() => bail!(
             "Sketchfab download request failed (HTTP {}): {}",
             resp.status,
-            resp.body_preview(240)
+            extract_api_error_detail(&resp)
         ),
         _ => {}
     }
@@ -411,5 +424,47 @@ pub fn is_zip_file(path: &Path) -> Option<bool> {
         Some(magic == [0x50, 0x4B, 0x03, 0x04])
     } else {
         Some(false)
+    }
+}
+
+fn extract_api_error_detail(resp: &crate::http_client::HttpResponse) -> String {
+    if let Ok(json) = serde_json::from_slice::<Value>(&resp.body) {
+        for key in ["detail", "message", "error", "error_description"] {
+            if let Some(s) = json.get(key).and_then(Value::as_str) {
+                let trimmed = s.trim();
+                if !trimmed.is_empty() {
+                    return trimmed.to_string();
+                }
+            }
+        }
+    }
+    let preview = resp.body_preview(240);
+    let trimmed = preview.trim();
+    if trimmed.is_empty() {
+        "(empty response body)".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extracts_sketchfab_json_error_detail() {
+        let resp = crate::http_client::HttpResponse {
+            status: 403,
+            headers: vec![],
+            body: br#"{"detail":"This model is not downloadable."}"#.to_vec(),
+        };
+        assert_eq!(extract_api_error_detail(&resp), "This model is not downloadable.");
+
+        let empty = crate::http_client::HttpResponse {
+            status: 403,
+            headers: vec![],
+            body: vec![],
+        };
+        assert_eq!(extract_api_error_detail(&empty), "(empty response body)");
     }
 }

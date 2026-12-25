@@ -1,6 +1,6 @@
 [package]
 name = "fab-sketchfab-downloader"
-version = "0.3.1"
+version = "0.3.2"
 edition = "2021"
 description = "Lightweight Windows 3D model browser, downloader & texture integrity fixer for Sketchfab and Fab"
 license = "MIT"
